@@ -1,0 +1,262 @@
+// Latsol — AI Study & Exam Platform
+// Database: PostgreSQL
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────────────────────────
+// Auth.js (NextAuth v5) models
+// ─────────────────────────────────────────────────────────────
+
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String?   @unique
+  emailVerified DateTime?
+  image         String?
+
+  // Gamification
+  xp            Int       @default(0)
+  streak        Int       @default(0)
+  longestStreak Int       @default(0)
+  lastStudyDate DateTime?
+
+  accounts     Account[]
+  sessions     Session[]
+  materials    Material[]
+  quizzes      Quiz[]
+  attempts     Attempt[]
+  flashcards   Flashcard[]
+  achievements Achievement[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String? @db.Text
+  access_token      String? @db.Text
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String? @db.Text
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+  @@index([userId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// ─────────────────────────────────────────────────────────────
+// Domain models
+// ─────────────────────────────────────────────────────────────
+
+enum SourceType {
+  TEXT
+  PDF
+  DOCX
+}
+
+enum QuestionType {
+  MCQ
+  ESSAY
+}
+
+enum Difficulty {
+  EASY
+  MEDIUM
+  HARD
+  MIXED
+}
+
+enum AttemptStatus {
+  IN_PROGRESS
+  SUBMITTED
+  GRADED
+}
+
+model Material {
+  id         String     @id @default(cuid())
+  userId     String
+  title      String
+  subject    String?
+  content    String     @db.Text
+  sourceType SourceType @default(TEXT)
+  fileName   String?
+  wordCount  Int        @default(0)
+
+  // AI-derived study aids
+  summary   String?  @db.Text
+  keyPoints Json? // string[]
+  topics    Json? // string[]
+
+  user       User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  quizzes    Quiz[]
+  flashcards Flashcard[]
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@index([userId, createdAt])
+}
+
+model Quiz {
+  id          String     @id @default(cuid())
+  materialId  String
+  userId      String
+  title       String
+  difficulty  Difficulty @default(MIXED)
+  durationSec Int        @default(1800)
+  mcqCount    Int        @default(0)
+  essayCount  Int        @default(0)
+  totalPoints Int        @default(100)
+  passingGrade Int       @default(80)
+
+  // Remedial chain
+  isRemedial   Boolean @default(false)
+  parentQuizId String?
+  parentQuiz   Quiz?   @relation("RemedialChain", fields: [parentQuizId], references: [id], onDelete: SetNull)
+  remedials    Quiz[]  @relation("RemedialChain")
+
+  material  Material   @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  user      User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  questions Question[]
+  attempts  Attempt[]
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, createdAt])
+  @@index([materialId])
+}
+
+model Question {
+  id         String       @id @default(cuid())
+  quizId     String
+  order      Int
+  type       QuestionType
+  prompt     String       @db.Text
+  options    Json? // string[] for MCQ
+  correctIndex Int? // MCQ answer
+  answerKey  String?      @db.Text // ideal answer for ESSAY
+  rubric     Json? // string[] scoring points for ESSAY
+  explanation String      @db.Text
+  topic      String?
+  difficulty Difficulty   @default(MEDIUM)
+  points     Int          @default(1)
+
+  quiz    Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  answers Answer[]
+
+  @@index([quizId, order])
+}
+
+model Attempt {
+  id       String        @id @default(cuid())
+  quizId   String
+  userId   String
+  status   AttemptStatus @default(IN_PROGRESS)
+
+  startedAt   DateTime  @default(now())
+  submittedAt DateTime?
+  deadlineAt  DateTime
+  timeUsedSec Int       @default(0)
+
+  rawScore   Float @default(0)
+  maxScore   Float @default(0)
+  score      Float @default(0) // normalized 0-100
+  mcqScore   Float @default(0)
+  essayScore Float @default(0)
+  passed     Boolean @default(false)
+
+  aiFeedback String? @db.Text
+  weakTopics Json? // string[]
+
+  quiz    Quiz     @relation(fields: [quizId], references: [id], onDelete: Cascade)
+  user    User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  answers Answer[]
+
+  @@index([userId, startedAt])
+  @@index([quizId])
+}
+
+model Answer {
+  id         String @id @default(cuid())
+  attemptId  String
+  questionId String
+
+  selectedIndex Int?
+  essayText     String? @db.Text
+
+  isCorrect     Boolean?
+  pointsAwarded Float    @default(0)
+  feedback      String?  @db.Text
+
+  attempt  Attempt  @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  question Question @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([attemptId, questionId])
+  @@index([attemptId])
+}
+
+model Flashcard {
+  id         String @id @default(cuid())
+  materialId String
+  userId     String
+  front      String @db.Text
+  back       String @db.Text
+  topic      String?
+
+  // Spaced repetition (SM-2 lite)
+  box        Int       @default(1)
+  nextReview DateTime  @default(now())
+  lastReview DateTime?
+
+  material Material @relation(fields: [materialId], references: [id], onDelete: Cascade)
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, nextReview])
+  @@index([materialId])
+}
+
+model Achievement {
+  id         String   @id @default(cuid())
+  userId     String
+  code       String
+  unlockedAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, code])
+}
